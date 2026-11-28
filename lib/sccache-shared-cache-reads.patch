@@ -1,0 +1,32 @@
+--- a/src/lru_disk_cache/mod.rs
++++ b/src/lru_disk_cache/mod.rs
+@@ -21,6 +21,7 @@
+ use crate::util::OsStrExt;
+ 
+ const TEMPFILE_PREFIX: &str = ".sccachetmp";
++const SHARED_ENTRY_MODE: u32 = 0o640;
+ 
+ struct FileSize;
+ 
+@@ -361,6 +362,12 @@
+         self.pending_size -= size;
+         let path = self.rel_to_abs_path(&key);
+         fs::create_dir_all(path.parent().unwrap())?;
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::PermissionsExt;
++            file.as_file()
++                .set_permissions(std::fs::Permissions::from_mode(SHARED_ENTRY_MODE))?;
++        }
+         file.persist(path).map_err(|e| e.error)?;
+         self.lru.insert(key, real_size);
+         Ok(())
+@@ -384,7 +391,7 @@
+             .ok_or(Error::FileNotInCache)
+             .and_then(|_| {
+                 let t = FileTime::now();
+-                set_file_times(&path, t, t)?;
++                set_file_times(&path, t, t).ok();
+                 File::open(path).map_err(Into::into)
+             })
+     }

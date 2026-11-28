@@ -43,7 +43,49 @@ one. Other lines pass through unchanged.
 Argus accepts a host once the SHA-256 digest of its token is listed against
 its tenant. Compute the digest with `printf %s "$token" | sha256sum`.
 
+## Shared Compiler Cache
+
+Crane builds on a host share compiled crates through sccache at
+`/var/cache/sccache`. It has two halves that must agree on that path, so both
+live here.
+
+`nixosModules.shared-compiler-cache` is the machine half. It creates the
+directory, writable by every Nix build user through the `nixbld` group, and
+exposes it inside the build sandbox:
+
+```nix
+{ nixos-modules, ... }:
+
+{
+  imports = [ nixos-modules.nixosModules.shared-compiler-cache ];
+
+  services.sharedCompilerCache.enable = true;
+}
+```
+
+`lib.sharedCompilerCache pkgs` is the build half, for crane's `commonArgs`. Its
+`package` is sccache patched to write cache entries readable by the other build
+users and to tolerate failing to touch an entry it does not own:
+
+```nix
+let
+  compilerCache = nixos-modules.lib.sharedCompilerCache pkgs;
+in
+{
+  commonArgs = {
+    inherit (compilerCache) preBuild postBuild;
+    nativeBuildInputs = [ compilerCache.package ];
+  };
+}
+```
+
+A build only uses the cache when the directory is writable, so the same flake
+builds anywhere. On a host without the module it compiles from scratch, with
+no error.
+
 ## Checks
 
 `nix flake check` renders the Alloy configuration with and without extra scrape
-targets, and runs `alloy validate` on both.
+targets, and runs `alloy validate` on both. It also checks the compiler cache
+module exposes its directory to builds, and builds the patched sccache, which
+fails as soon as a nixpkgs update stops the patch applying.
