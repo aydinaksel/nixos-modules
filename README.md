@@ -6,7 +6,7 @@ generic: no secrets, hostnames, or client-specific configuration live here.
 Consume a tagged release:
 
 ```nix
-inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.6.0";
+inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.7.0";
 ```
 
 ## Observability Shipper
@@ -14,7 +14,10 @@ inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.6.0";
 `nixosModules.observability-shipper` runs Grafana Alloy to ship the systemd
 journal to Loki and machine metrics to Mimir on argus. When host-proxy is
 enabled, its metrics are scraped and shipped too, as are any local endpoints
-listed in `scrapeTargets`.
+listed in `scrapeTargets`. A target is a plain `host:port` scraped at
+`/metrics`, or an attribute set with its own `metricsPath` and `basicAuth`, for
+an endpoint such as Stalwart's that serves metrics elsewhere and must not be
+open to everyone. The password file is handed to Alloy as a systemd credential.
 
 The host's token is its whole identity. Argus maps each token to a tenant such
 as `fbrmarble.pan`, so a host can only ever write as itself, and its token

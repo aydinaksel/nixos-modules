@@ -7,26 +7,87 @@ let
   tokenCredentialPath = "/run/credentials/alloy.service/${tokenCredentialName}";
 
   serviceUnitPattern = ''.+\.service'';
-  terminalColorPattern =''(\x1b\[[0-9;]*m)'';
-  tracingLinePattern =''^\d{4}-\d{2}-\d{2}T\S+Z\s+(?P<level>TRACE|DEBUG|INFO|WARN|ERROR)\s+(?P<message>.*)$'';
+  terminalColorPattern = ''(\x1b\[[0-9;]*m)'';
+  tracingLinePattern = ''^\d{4}-\d{2}-\d{2}T\S+Z\s+(?P<level>TRACE|DEBUG|INFO|WARN|ERROR)\s+(?P<message>.*)$'';
   journalJob = "systemd-journal";
   journalSelector = ''{job="${journalJob}"}'';
   jsonLinePattern = ''^\\{'';
 
-  scrapeTarget = name: address: ''
+  defaultMetricsPath = "/metrics";
+
+  scrapePasswordCredentialName = name: "scrape-${name}-password";
+
+  scrapeBasicAuthBlock =
+    name: target:
+    lib.optionalString (target.basicAuth != null) ''
+      basic_auth {
+        username      = "${target.basicAuth.username}"
+        password_file = "/run/credentials/alloy.service/${scrapePasswordCredentialName name}"
+      }
+    '';
+
+  scrapeTarget = name: target: ''
     prometheus.scrape "${name}" {
       job_name        = "${name}"
-      targets         = [{ "__address__" = "${address}" }]
+      targets         = [{ "__address__" = "${target.address}" }]
+      metrics_path    = "${target.metricsPath}"
       forward_to      = [prometheus.remote_write.argus.receiver]
       scrape_interval = "${toString shipper.scrapeIntervalSeconds}s"
+      ${scrapeBasicAuthBlock name target}
     }
   '';
 
   scrapeTargets =
     shipper.scrapeTargets
     // lib.optionalAttrs (shipper.hostProxyMetricsAddress != null) {
-      host_proxy = shipper.hostProxyMetricsAddress;
+      host_proxy = {
+        address = shipper.hostProxyMetricsAddress;
+        metricsPath = defaultMetricsPath;
+        basicAuth = null;
+      };
     };
+
+  scrapePasswordCredentials = lib.mapAttrsToList (
+    name: target: "${scrapePasswordCredentialName name}:${target.basicAuth.passwordFile}"
+  ) (lib.filterAttrs (_: target: target.basicAuth != null) scrapeTargets);
+
+  basicAuthType = lib.types.submodule {
+    options = {
+      username = lib.mkOption {
+        type = lib.types.strMatching "[^\"\\\\]+";
+        description = "Username sent with every scrape.";
+      };
+      passwordFile = lib.mkOption {
+        type = lib.types.str;
+        description = ''
+          Path to the password. systemd reads it as root and hands it to Alloy
+          as a credential, so it can be owned by the scraped service.
+        '';
+      };
+    };
+  };
+
+  scrapeTargetType = lib.types.coercedTo lib.types.str (address: { inherit address; }) (
+    lib.types.submodule {
+      options = {
+        address = lib.mkOption {
+          type = lib.types.str;
+          example = "127.0.0.1:9185";
+          description = "host:port of the endpoint.";
+        };
+        metricsPath = lib.mkOption {
+          type = lib.types.strMatching "/[^\"[:space:]]*";
+          default = defaultMetricsPath;
+          description = "Path the endpoint serves its metrics on.";
+        };
+        basicAuth = lib.mkOption {
+          type = lib.types.nullOr basicAuthType;
+          default = null;
+          description = "Credentials for an endpoint that requires HTTP basic authentication.";
+        };
+      };
+    }
+  );
 
   alloyConfiguration = ''
     loki.relabel "journal" {
@@ -202,15 +263,26 @@ in
     };
 
     scrapeTargets = lib.mkOption {
-      type = lib.types.attrsOf lib.types.str;
+      type = lib.types.attrsOf scrapeTargetType;
       default = { };
-      example = {
-        hermes = "127.0.0.1:9185";
-      };
+      example = lib.literalExpression ''
+        {
+          hermes = "127.0.0.1:9185";
+          stalwart = {
+            address = "127.0.0.1:8080";
+            metricsPath = "/metrics/prometheus";
+            basicAuth = {
+              username = "metrics";
+              passwordFile = "/var/lib/stalwart/metrics-password";
+            };
+          };
+        }
+      '';
       description = ''
         Local Prometheus endpoints to scrape and forward, keyed by a name made of
         letters, digits and underscores, such as an application serving its own
-        metrics on loopback.
+        metrics on loopback. A plain address is scraped at /metrics without
+        credentials.
       '';
     };
 
@@ -269,6 +341,7 @@ in
 
     systemd.services.alloy.serviceConfig.LoadCredential = [
       "${tokenCredentialName}:${shipper.tokenFile}"
-    ];
+    ]
+    ++ scrapePasswordCredentials;
   };
 }
