@@ -58,6 +58,7 @@
     {
       nixosModules.observability-shipper = ./modules/observability-shipper.nix;
       nixosModules.shared-compiler-cache = ./modules/shared-compiler-cache.nix;
+      nixosModules.stalwart-mail = ./modules/stalwart-mail;
 
       lib.sharedCompilerCache = sharedCompilerCache.forCrane;
 

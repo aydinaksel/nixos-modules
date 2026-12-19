@@ -6,7 +6,7 @@ generic: no secrets, hostnames, or client-specific configuration live here.
 Consume a tagged release:
 
 ```nix
-inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.7.0";
+inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.8.0";
 ```
 
 ## Observability Shipper
@@ -85,6 +85,52 @@ in
 A build only uses the cache when the directory is writable, so the same flake
 builds anywhere. On a host without the module it compiles from scratch, with
 no error.
+
+## Stalwart Mail
+
+`nixosModules.stalwart-mail` runs a [Stalwart](https://stalw.art) v1 mail
+server from a declarative list of domains and mailboxes. It manages each
+domain's certificates and mail DNS records through Cloudflare, sends outbound
+mail through an Amazon SES relay, and keeps message bodies in S3. Stalwart's
+metrics are scraped by the observability shipper, which the module imports.
+
+```nix
+{ config, nixos-modules, ... }:
+
+{
+  imports = [ nixos-modules.nixosModules.stalwart-mail ];
+
+  services.stalwartMail = {
+    enable = true;
+    mailboxes = import ./mailboxes.nix;
+    administratorSecretFile = config.sops.secrets."stalwart-fallback-admin-secret".path;
+    cloudflareTokenFile = config.sops.secrets."cloudflare-example-dns-api-token".path;
+
+    relay = {
+      region = "us-east-2";
+      port = 465;
+      implicitTls = true;
+      username = "AKIA...";
+      passwordFile = config.sops.secrets."amazon-ses-example-smtp-password".path;
+    };
+
+    blobStore = {
+      bucket = "example-mail-blobs";
+      region."@type" = "UsEast2";
+      accessKeyId = "AKIA...";
+      secretKeyFile = config.sops.secrets."amazon-s3-example-mail-blobs-secret-key".path;
+    };
+  };
+}
+```
+
+`mailboxes` holds `primaryDomain`, `domains`, `userMailboxes`,
+`externalMailboxes` and `sharedMailboxes`. The same list, with helpers such as
+`domainOf` and `sharedMailboxAddresses`, is readable by other modules on the
+host as `config.services.stalwartMail.directory`.
+
+`package` and `cliPackage` default to nixpkgs' `stalwart_1` and `stalwart-cli`.
+A host on a stable channel without them sets both from nixpkgs-unstable.
 
 ## Checks
 
