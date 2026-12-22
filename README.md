@@ -6,7 +6,7 @@ generic: no secrets, hostnames, or client-specific configuration live here.
 Consume a tagged release:
 
 ```nix
-inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.8.0";
+inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.9.0";
 ```
 
 ## Observability Shipper
