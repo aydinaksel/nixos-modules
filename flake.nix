@@ -9,6 +9,141 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
 
+      phoneSystemExamples = import ./modules/phone-system/examples.nix { inherit pkgs; };
+
+      phoneSystemFor =
+        phoneSystemSettings:
+        (nixpkgs.lib.nixosSystem {
+          inherit system;
+          modules = [
+            self.nixosModules.phone-system
+            {
+              networking.hostName = "check";
+              system.stateVersion = "26.05";
+              boot.loader.grub.enable = false;
+              fileSystems."/" = {
+                device = "/dev/null";
+                fsType = "ext4";
+              };
+              security.acme = {
+                acceptTerms = true;
+                defaults.email = "certs@example.com";
+              };
+              services.phoneSystem = phoneSystemSettings;
+            }
+          ];
+        }).config;
+
+      phoneSystemCheck =
+        name: phoneSystemSettings:
+        let
+          host = phoneSystemFor phoneSystemSettings;
+          etc = host.environment.etc;
+        in
+        pkgs.runCommand "phone-system-${name}" { } ''
+          mkdir -p "$out"
+          cp ${etc."asterisk/extensions.conf".source} "$out/extensions.conf"
+          cp ${etc."asterisk/pjsip.conf".source} "$out/pjsip.conf"
+          cp ${etc."asterisk/voicemail.conf".source} "$out/voicemail.conf"
+          echo ${toString host.systemd.services.asterisk.serviceConfig.ExecStartPre} > "$out/secrets-script"
+          echo ${host.systemd.services.phone-extension-passwords.serviceConfig.ExecStart} > "$out/passwords-script"
+          printf '%s' ${pkgs.lib.escapeShellArg host.networking.firewall.extraCommands} > "$out/firewall"
+        '';
+
+      phoneSystemLoads =
+        name: phoneSystemSettings:
+        let
+          host = phoneSystemFor phoneSystemSettings;
+          asterisk = host.services.asterisk.package;
+          configurationFiles = pkgs.lib.filterAttrs (
+            path: _: pkgs.lib.hasPrefix "asterisk/" path
+          ) host.environment.etc;
+          copyConfiguration = pkgs.lib.concatStrings (
+            pkgs.lib.mapAttrsToList (path: file: ''
+              if [ -e ${file.source} ]; then
+                cp ${file.source} "$root/etc/${pkgs.lib.removePrefix "asterisk/" path}"
+              fi
+            '') configurationFiles
+          );
+          extensions = pkgs.lib.concatMap (company: pkgs.lib.attrNames company.extensions) (
+            pkgs.lib.attrValues phoneSystemSettings.companies
+          );
+          tokens = pkgs.lib.concatMapStrings (
+            companyName: "TELNYX_TOKEN_${pkgs.lib.toUpper companyName}=checktoken0000\n"
+          ) (pkgs.lib.attrNames phoneSystemSettings.companies);
+        in
+        pkgs.runCommand "phone-system-${name}-loads"
+          {
+            nativeBuildInputs = [
+              asterisk
+              pkgs.openssl
+            ];
+          }
+          ''
+            root="$TMPDIR/asterisk"
+            mkdir -p "$root"/{etc,run,log,spool,lib,database,keys/keys,agi}
+            ${copyConfiguration}
+            chmod u+w "$root"/etc/*
+            sed -i "s|/run/asterisk|$root/run|g" "$root"/etc/*.conf
+
+            cat > "$root/etc/asterisk.conf" <<CONF
+            [directories]
+            astetcdir => $root/etc
+            astmoddir => ${asterisk}/lib/asterisk/modules
+            astvarlibdir => $root/lib
+            astdbdir => $root/database
+            astkeydir => $root/keys
+            astdatadir => ${asterisk}/var/lib/asterisk
+            astagidir => $root/agi
+            astspooldir => $root/spool
+            astrundir => $root/run
+            astlogdir => $root/log
+            astsbindir => ${asterisk}/sbin
+            CONF
+
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=check \
+              -keyout "$root/key.pem" -out "$root/certificate.pem" 2>/dev/null
+            for transport in phones:15161 telnyx:15162; do
+              printf '[transport-%s]\ntype=transport\nprotocol=tls\nbind=127.0.0.1:%s\ncert_file=%s\npriv_key_file=%s\nmethod=tlsv1_2\n\n' \
+                "''${transport%%:*}" "''${transport##*:}" "$root/certificate.pem" "$root/key.pem" >> "$root/run/pjsip-transports.conf"
+            done
+            for extension in ${toString extensions}; do
+              printf '[extension-%s]\ntype=auth\nauth_type=userpass\nusername=%s\npassword=check\n\n' \
+                "$extension" "$extension" >> "$root/run/pjsip-secrets.conf"
+            done
+            printf '%s' ${pkgs.lib.escapeShellArg tokens} > "$root/run/telnyx-tokens.conf"
+
+            asterisk -C "$root/etc/asterisk.conf" -f -n -q > "$root/console.log" 2>&1 &
+            for attempt in $(seq 1 60); do
+              asterisk -C "$root/etc/asterisk.conf" -rx "core waitfullybooted" > /dev/null 2>&1 && break
+              sleep 0.5
+            done
+
+            run() { asterisk -C "$root/etc/asterisk.conf" -rx "$1"; }
+            run "dialplan show" > "$root/dialplan"
+            run "pjsip show endpoints" > "$root/endpoints"
+            run "dialplan show globals" > "$root/globals"
+            run "core stop now" || true
+            wait || true
+
+            fail() { echo "$1"; echo "--- console"; cat "$root/console.log"; exit 1; }
+            grep -q "Context 'from-telnyx'" "$root/dialplan" || fail "from-telnyx did not load"
+            ${pkgs.lib.concatMapStrings (companyName: ''
+              grep -q "Context 'inbound-${companyName}'" "$root/dialplan" || fail "inbound-${companyName} did not load"
+              grep -q "Context 'outbound-${companyName}'" "$root/dialplan" || fail "outbound-${companyName} did not load"
+              grep -q "TELNYX_TOKEN_${pkgs.lib.toUpper companyName}=checktoken0000" "$root/globals" || fail "the ${companyName} token did not load"
+            '') (pkgs.lib.attrNames phoneSystemSettings.companies)}
+            grep -q "Endpoint:  telnyx" "$root/endpoints" || fail "the telnyx endpoint did not load"
+            for extension in ${toString extensions}; do
+              grep -q "Endpoint:  $extension/" "$root/endpoints" || fail "extension $extension did not load"
+            done
+            if grep -E "ERROR\[" "$root/console.log"; then
+              fail "Asterisk reported errors"
+            fi
+            mkdir -p "$out"
+            cp "$root"/{dialplan,endpoints,console.log} "$out/"
+          '';
+
       alloyConfigurationFor =
         shipperSettings:
         (nixpkgs.lib.nixosSystem {
@@ -59,10 +194,15 @@
       nixosModules.observability-shipper = ./modules/observability-shipper.nix;
       nixosModules.shared-compiler-cache = ./modules/shared-compiler-cache.nix;
       nixosModules.stalwart-mail = ./modules/stalwart-mail;
+      nixosModules.phone-system = ./modules/phone-system;
 
       lib.sharedCompilerCache = sharedCompilerCache.forCrane;
 
       checks.${system} = {
+        phone-system-two-companies-in-the-united-states-loads = phoneSystemLoads "two-companies-in-the-united-states" phoneSystemExamples.twoCompaniesInTheUnitedStates;
+        phone-system-one-company-in-the-united-kingdom-loads = phoneSystemLoads "one-company-in-the-united-kingdom" phoneSystemExamples.oneCompanyInTheUnitedKingdom;
+        phone-system-two-companies-in-the-united-states = phoneSystemCheck "two-companies-in-the-united-states" phoneSystemExamples.twoCompaniesInTheUnitedStates;
+        phone-system-one-company-in-the-united-kingdom = phoneSystemCheck "one-company-in-the-united-kingdom" phoneSystemExamples.oneCompanyInTheUnitedKingdom;
         shared-compiler-cache-module =
           assert sharesCacheWithBuilds;
           pkgs.runCommand "shared-compiler-cache-module" { } "touch $out";

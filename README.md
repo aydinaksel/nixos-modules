@@ -132,9 +132,100 @@ host as `config.services.stalwartMail.directory`.
 `package` and `cliPackage` default to nixpkgs' `stalwart_1` and `stalwart-cli`.
 A host on a stable channel without them sets both from nixpkgs-unstable.
 
+## Phone System
+
+`nixosModules.phone-system` runs Asterisk on Telnyx for one or more companies on
+one server. Phones register over TLS with SRTP on `phonePort`, which is open to
+everyone. Telnyx reaches the server on `telnyxPort`, which the firewall opens
+only to Telnyx's signaling addresses for `telnyxRegion`.
+
+Each company has its own Telnyx IP connection. Telnyx accepts a call only when
+it comes from the server's address and carries the connection's
+`X-Telnyx-Token`, so a leaked token is useless anywhere else. Asterisk adds each
+company's token to its outgoing calls, reading it at start from
+`telnyxTokenFile` into memory, never into the Nix store.
+
+```nix
+{ config, nixos-modules, ... }:
+
+let
+  secretPath = name: config.sops.secrets.${name}.path;
+in
+{
+  imports = [ nixos-modules.nixosModules.phone-system ];
+
+  services.phoneSystem = {
+    enable = true;
+    domain = "sip.example.com";
+    cloudflareTokenFile = secretPath "cloudflare-example-dns-api-token";
+    phonePort = 5161;
+    telnyxPort = 5162;
+    rtpPorts = {
+      from = 10000;
+      to = 20000;
+    };
+    telnyxRegion = "us";
+    country = "us";
+
+    voicemailEmail = {
+      fromAddress = "voicemail@example.com";
+      smtpHost = "email-smtp.us-east-2.amazonaws.com";
+      smtpPort = 465;
+      usernameFile = secretPath "amazon-ses-smtp-username";
+      passwordFile = secretPath "amazon-ses-smtp-password";
+    };
+
+    companies.example = {
+      numbers = [ "+13465550100" ];
+      callerIds = [
+        {
+          destinationPrefix = "+";
+          number = "+13465550100";
+        }
+      ];
+      emergencyCallerId = "+13465550100";
+      telnyxTokenFile = secretPath "telnyx-token-example";
+      extensions."101" = {
+        fullName = "Someone";
+        email = "someone@example.com";
+      };
+      inbound = {
+        ring = [ "101" ];
+        voicemailExtension = "101";
+      };
+    };
+  };
+}
+```
+
+A company's incoming calls answer, then optionally play a `greeting`, ring every
+extension in `ring` with hold music, and go to `voicemailExtension`'s mailbox.
+`doNotDisturb` lets `*76` send them straight to voicemail. `recording` records
+each call into `recordingDirectory`, after an optional consent
+`announcement`. Anything the options do not cover goes in `extraPhoneDialplan`.
+`reachableCompanies` lets one company's phones dial another's extensions.
+
+`country` sets dial tones, prompt language, emergency numbers and national
+dialing: `us` dials 911, 933, ten-digit and `011` numbers; `uk` dials 999, 112,
+`0` and `00` numbers. Every phone can also dial `+` numbers, and `*98` for
+voicemail.
+
+Extension passwords are generated once into `passwordDirectory`, readable by
+`passwordGroup` so a phone setup service can hand them out. Deploys reload
+Asterisk rather than restart it, so calls in progress are not dropped.
+
+In Telnyx, each company needs an IP connection with the server's address,
+`telnyxPort` and TLS inbound, `+E.164` called numbers, SRTP, its token, and an
+outbound voice profile.
+
 ## Checks
 
 `nix flake check` renders the Alloy configuration with and without extra scrape
 targets, and runs `alloy validate` on both. It also checks the compiler cache
 module exposes its directory to builds, and builds the patched sccache, which
 fails as soon as a nixpkgs update stops the patch applying.
+
+For the phone system it renders two examples, two companies in the United
+States and one company in the United Kingdom with every call flow option, then
+starts Asterisk with each in the build sandbox. The check fails if a context,
+endpoint or token does not load, or if Asterisk logs any error.
