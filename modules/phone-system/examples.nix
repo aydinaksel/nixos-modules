@@ -12,7 +12,7 @@ let
     fromAddress = "voicemail@example.com";
     smtpHost = "email-smtp.us-east-2.amazonaws.com";
     smtpPort = 465;
-    usernameFile = "/run/secrets/smtp-username";
+    username = "AKIAEXAMPLE000000000";
     passwordFile = "/run/secrets/smtp-password";
   };
 in

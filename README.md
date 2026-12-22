@@ -6,7 +6,7 @@ generic: no secrets, hostnames, or client-specific configuration live here.
 Consume a tagged release:
 
 ```nix
-inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.9.0";
+inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.10.0";
 ```
 
 ## Observability Shipper
@@ -171,7 +171,7 @@ in
       fromAddress = "voicemail@example.com";
       smtpHost = "email-smtp.us-east-2.amazonaws.com";
       smtpPort = 465;
-      usernameFile = secretPath "amazon-ses-smtp-username";
+      username = "AKIA...";
       passwordFile = secretPath "amazon-ses-smtp-password";
     };
 

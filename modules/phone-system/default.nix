@@ -276,7 +276,7 @@ let
         printf 'account default\nhost %s\nport %s\nfrom %s\nuser %s\npassword %s\n' \
           ${settings.voicemailEmail.smtpHost} ${toString settings.voicemailEmail.smtpPort} \
           ${settings.voicemailEmail.fromAddress} \
-          "$(cat ${settings.voicemailEmail.usernameFile})" "$(cat ${settings.voicemailEmail.passwordFile})"
+          ${settings.voicemailEmail.username} "$(cat ${settings.voicemailEmail.passwordFile})"
       } > ${runtimeDirectory}/msmtprc
 
       chown asterisk:asterisk ${runtimeDirectory}/pjsip-secrets.conf ${runtimeDirectory}/telnyx-tokens.conf \
@@ -363,7 +363,10 @@ in
         type = lib.types.port;
         description = "An implicit TLS port, such as 465.";
       };
-      usernameFile = lib.mkOption { type = lib.types.str; };
+      username = lib.mkOption {
+        type = lib.types.strMatching "AKIA[0-9A-Z]{16}";
+        description = "Access key ID of the server's own SES SMTP user, which aws-mail-resources manages.";
+      };
       passwordFile = lib.mkOption { type = lib.types.str; };
     };
 
