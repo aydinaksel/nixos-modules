@@ -250,7 +250,6 @@ let
     ];
     text = ''
       umask 077
-      install -d -m 0750 -o asterisk -g asterisk ${runtimeDirectory}
 
       : > ${runtimeDirectory}/pjsip-secrets.conf
       extensions=(${toString allExtensionNumbers})
@@ -434,9 +433,11 @@ in
 
     systemd.services.asterisk = {
       after = [
+        "network-online.target"
         "acme-${settings.domain}.service"
         "phone-extension-passwords.service"
       ];
+      wants = [ "network-online.target" ];
       requires = [
         "acme-${settings.domain}.service"
         "phone-extension-passwords.service"
@@ -448,7 +449,9 @@ in
         RuntimeDirectoryMode = "0750";
         RuntimeDirectoryPreserve = true;
         ExecStartPre = [ "+${writeSecrets}/bin/phone-system-secrets" ];
-        ExecStart = lib.mkForce "${asteriskCommand} -U asterisk -f";
+        ExecStart = lib.mkForce "${asteriskCommand} -f";
+        User = "asterisk";
+        Group = "asterisk";
         ExecReload = lib.mkForce [
           "+${writeSecrets}/bin/phone-system-secrets"
           "${asteriskCommand} -rx 'core reload'"

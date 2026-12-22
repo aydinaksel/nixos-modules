@@ -144,6 +144,86 @@
             cp "$root"/{dialplan,endpoints,console.log} "$out/"
           '';
 
+      phoneSystemRunsUnderSystemd = pkgs.testers.runNixOSTest {
+        name = "phone-system-runs-under-systemd";
+        nodes.server =
+          { lib, ... }:
+          let
+            domain = phoneSystemExamples.twoCompaniesInTheUnitedStates.domain;
+            certificateDirectory = "/var/lib/acme/${domain}";
+          in
+          {
+            imports = [ self.nixosModules.phone-system ];
+            networking.defaultGateway = {
+              address = "192.168.1.254";
+              interface = "eth1";
+            };
+            services.phoneSystem = lib.mkMerge [
+              phoneSystemExamples.twoCompaniesInTheUnitedStates
+              {
+                companies.kemset.telnyxTokenFile = lib.mkForce "/etc/secrets-for-test/telnyx-token-kemset";
+                companies.thermalith.telnyxTokenFile = lib.mkForce "/etc/secrets-for-test/telnyx-token-thermalith";
+                voicemailEmail.passwordFile = lib.mkForce "/etc/secrets-for-test/smtp-password";
+              }
+            ];
+            security.acme = {
+              acceptTerms = true;
+              defaults.email = "certs@example.com";
+            };
+            systemd.services."acme-${domain}" = lib.mkForce {
+              wantedBy = [ "multi-user.target" ];
+              path = [ pkgs.openssl ];
+              serviceConfig = {
+                Type = "oneshot";
+                RemainAfterExit = true;
+              };
+              script = ''
+                mkdir -p ${certificateDirectory}
+                openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=${domain} \
+                  -keyout ${certificateDirectory}/key.pem -out ${certificateDirectory}/fullchain.pem
+                chgrp -R asterisk ${certificateDirectory}
+                chmod -R g+rX ${certificateDirectory}
+              '';
+            };
+            environment.etc = {
+              "secrets-for-test/telnyx-token-kemset".text = "checktokenkemset0000";
+              "secrets-for-test/telnyx-token-thermalith".text = "checktokenthermalith";
+              "secrets-for-test/smtp-password".text = "check";
+            };
+          };
+        testScript = ''
+          def asterisk(command):
+              return server.succeed(f"asterisk -C /etc/asterisk/asterisk.conf -rx '{command}'")
+
+          def loads_everything():
+              endpoints = asterisk("pjsip show endpoints")
+              for endpoint in ["telnyx", "101/", "102/", "201/"]:
+                  assert f"Endpoint:  {endpoint}" in endpoints, f"{endpoint} did not load:\n{endpoints}"
+              globals_ = asterisk("dialplan show globals")
+              assert "TELNYX_TOKEN_KEMSET=checktokenkemset0000" in globals_, globals_
+              assert "TELNYX_TOKEN_THERMALITH=checktokenthermalith" in globals_, globals_
+              dialplan = asterisk("dialplan show")
+              for context in ["from-telnyx", "inbound-kemset", "outbound-thermalith"]:
+                  assert f"Context '{context}'" in dialplan, f"{context} did not load"
+              address = server.succeed("ip -4 route get 1.1.1.1 | awk '{for (field = 1; field <= NF; field++) if ($field == \"src\") print $(field + 1)}'").strip()
+              server.wait_for_open_port(5161, address, timeout=30)
+              server.wait_for_open_port(5162, address, timeout=30)
+
+          server.wait_for_unit("asterisk.service")
+          server.wait_until_succeeds("asterisk -C /etc/asterisk/asterisk.conf -rx 'core waitfullybooted'")
+          server.succeed("test $(stat -c %U /run/asterisk) = asterisk")
+          server.succeed("test $(stat -c %U /run/asterisk/telnyx-tokens.conf) = asterisk")
+          server.succeed("test $(stat -c %a /var/lib/asterisk-extension-passwords) = 750")
+          loads_everything()
+
+          server.succeed("systemctl reload asterisk.service")
+          loads_everything()
+          server.succeed("test $(stat -c %U /run/asterisk/pjsip-secrets.conf) = asterisk")
+
+          server.fail("journalctl -u asterisk.service | grep -E 'does not exist|Permission denied|ERROR\\['")
+        '';
+      };
+
       alloyConfigurationFor =
         shipperSettings:
         (nixpkgs.lib.nixosSystem {
@@ -199,6 +279,7 @@
       lib.sharedCompilerCache = sharedCompilerCache.forCrane;
 
       checks.${system} = {
+        phone-system-runs-under-systemd = phoneSystemRunsUnderSystemd;
         phone-system-two-companies-in-the-united-states-loads = phoneSystemLoads "two-companies-in-the-united-states" phoneSystemExamples.twoCompaniesInTheUnitedStates;
         phone-system-one-company-in-the-united-kingdom-loads = phoneSystemLoads "one-company-in-the-united-kingdom" phoneSystemExamples.oneCompanyInTheUnitedKingdom;
         phone-system-two-companies-in-the-united-states = phoneSystemCheck "two-companies-in-the-united-states" phoneSystemExamples.twoCompaniesInTheUnitedStates;

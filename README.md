@@ -6,7 +6,7 @@ generic: no secrets, hostnames, or client-specific configuration live here.
 Consume a tagged release:
 
 ```nix
-inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.10.0";
+inputs.nixos-modules.url = "github:aydinaksel/nixos-modules/v0.10.1";
 ```
 
 ## Observability Shipper
@@ -229,3 +229,6 @@ For the phone system it renders two examples, two companies in the United
 States and one company in the United Kingdom with every call flow option, then
 starts Asterisk with each in the build sandbox. The check fails if a context,
 endpoint or token does not load, or if Asterisk logs any error.
+A NixOS test then boots a virtual machine with the module and lets systemd
+start and reload Asterisk, as on a server, and checks its runtime files belong
+to the asterisk user, everything loads, and both ports listen.
